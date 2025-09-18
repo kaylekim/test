@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Quadratic Optimizer (Standalone)</title>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;700&display=swap">
+<style>
+  :root{
+    --accent:#1f4e79;
+    --muted:#64748b;
+  }
+  html,body{margin:0;padding:0;font-family:"Noto Sans KR",system-ui,Segoe UI,Arial,sans-serif;background:#fff;color:#111827}
+  .wrap{max-width:1100px;margin:0 auto;padding:18px}
+  h1{font-size:clamp(20px,3vw,28px);margin:0 0 10px;color:#111}
+  .hint{color:var(--muted);font-size:12px;margin:6px 0 12px}
+  .grid{display:grid;grid-template-columns:repeat(2,minmax(240px,1fr));gap:10px 18px;margin-bottom:10px}
+  .ctrl{display:grid;grid-template-columns:110px 1fr;align-items:center;gap:10px}
+  .ctrl input[type="number"]{width:90px;padding:6px 8px;border:1px solid #e5e7eb;border-radius:6px}
+  .ctrl input[type="range"]{width:100%}
+  .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+  .toggle{display:flex;align-items:center;gap:8px}
+  #plot{width:100%;border:1px solid #e5e7eb;border-radius:8px}
+  footer{margin-top:8px;color:var(--muted);font-size:12px}
+  @media (max-width:720px){
+    .grid{grid-template-columns:1fr}
+    .ctrl{grid-template-columns:90px 1fr}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Quadratic Optimizer — Standalone</h1>
+  <div class="hint">W+V+U+Z=1 (Z는 자동), X/Y는 0–3000. 선택한 가중치와 타깃(XC,XV,YV) 하에서 무제약 최적해(red)와 제약영역 내 최적해(black)를 보여줍니다.</div>
+  <div class="grid" id="controls">
+    <!-- weights -->
+    <label class="ctrl">W <input id="w" type="range" min="0.01" max="0.97" step="0.01" value="0.25"></label>
+    <label class="ctrl">V <input id="v" type="range" min="0.01" max="0.97" step="0.01" value="0.25"></label>
+    <label class="ctrl">U <input id="u" type="range" min="0.01" max="0.97" step="0.01" value="0.25"></label>
+
+    <!-- targets -->
+    <label class="ctrl">XC <input id="xc" type="range" min="0" max="3000" step="10" value="900"></label>
+    <label class="ctrl">XV <input id="xv" type="range" min="0" max="3000" step="10" value="1500"></label>
+    <label class="ctrl">YV <input id="yv" type="range" min="0" max="3000" step="10" value="2000"></label>
+
+    <!-- constraint params -->
+    <label class="ctrl">lower aL <input id="aL" type="range" min="-0.005" max="0.005" step="0.0001" value="0.0006"></label>
+    <label class="ctrl">lower hL <input id="hL" type="range" min="0" max="3000" step="10" value="1200"></label>
+    <label class="ctrl">lower kL <input id="kL" type="range" min="0" max="3000" step="10" value="1200"></label>
+
+    <label class="ctrl">upper aU <input id="aU" type="range" min="-0.005" max="0.005" step="0.0001" value="-0.0004"></label>
+    <label class="ctrl">upper hU <input id="hU" type="range" min="0" max="3000" step="10" value="1600"></label>
+    <label class="ctrl">upper kU <input id="kU" type="range" min="0" max="3000" step="10" value="2600"></label>
+
+    <div class="row">
+      <label class="toggle"><input id="useConstraints" type="checkbox" checked> 제약영역(포물선 사이) 사용</label>
+      <label class="toggle"><input id="showHeat" type="checkbox" checked> 히트맵 표시</label>
+    </div>
+    <div class="row" id="readout"></div>
+  </div>
+
+  <div id="plot"></div>
+  <footer>Tip: 이 파일을 GitHub Pages / Netlify Drop / Vercel에 업로드하고, slides.com의 Embed slide에 <code>&lt;iframe&gt;</code>으로 붙이면 됩니다.</footer>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+<script src="https://cdn.jsdelivr.net/npm/@observablehq/plot@0.6"></script>
+<script>
+(function(){
+  const el = id => document.getElementById(id);
+  const controls = ["w","v","u","xc","xv","yv","aL","hL","kL","aU","hU","kU","useConstraints","showHeat"].map(id=>el(id));
+  const readout = el("readout");
+  const plotDiv = el("plot");
+
+  const domain = {xmin:0,xmax:3000,ymin:0,ymax:3000};
+
+  function compute(){
+    const W = parseFloat(el("w").value);
+    const V = parseFloat(el("v").value);
+    const U = parseFloat(el("u").value);
+    const eps = 0.01;
+    const z0 = 1 - (W+V+U);
+    const Z_ = (z0 > eps ? z0 : eps);
+    const S = W+V+U+Z_;
+    const w = W/S, v = V/S, u = U/S, z = Z_/S;
+
+    const XC = +el("xc").value, XV = +el("xv").value, YV = +el("yv").value;
+
+    const aL = +el("aL").value, hL = +el("hL").value, kL = +el("kL").value;
+    const aU = +el("aU").value, hU = +el("hU").value, kU = +el("kU").value;
+
+    // Objective
+    const F = (X,Y) => w*(X-XC)**2 + v*(X-XV)**2 + u*(Y-YV)**2 + z*(X-Y)**2;
+
+    // Unconstrained optimum
+    const a = w+v+z, b = -z, c = -z, d = u+z;
+    const p = w*XC + v*XV, q = u*YV;
+    const det = a*d - b*c;
+    const xStar = ((p*d) - (b*q)) / det;
+    const yStar = ((a*q) - (c*p)) / det;
+    const FStar = F(xStar, yStar);
+
+    // Parabolic constraints
+    const fL = x => aL*(x - hL)**2 + kL;
+    const fU = x => aU*(x - hU)**2 + kU;
+
+    // Grid
+    const step = 20;
+    const X = d3.range(domain.xmin, domain.xmax+1, step);
+    const Y = d3.range(domain.ymin, domain.ymax+1, step);
+    const inside = [];
+    for (const yy of Y){
+      for (const xx of X){
+        const ok = !el("useConstraints").checked || (yy >= fL(xx) && yy <= fU(xx));
+        if (ok) inside.push({x:xx,y:yy,z:F(xx,yy)});
+      }
+    }
+    const best = inside.length ? d3.least(inside, d => d.z) : null;
+
+    return {w,v,u,z,XC,XV,YV,aL,hL,kL,aU,hU,kU,F,xStar,yStar,FStar,inside,best,fL,fU};
+  }
+
+  function render(){
+    const m = compute();
+    readout.innerHTML = `
+      <span>W=${m.w.toFixed(3)} V=${m.v.toFixed(3)} U=${m.u.toFixed(3)} Z=${m.z.toFixed(3)}</span>
+      <span style="margin-left:12px">x*=${m.xStar.toFixed(1)}, y*=${m.yStar.toFixed(1)}, F*=${m.FStar.toFixed(0)}</span>
+      ${m.best ? `<span style="margin-left:12px">constrained x=${m.best.x}, y=${m.best.y}, F=${m.best.z.toFixed(0)}</span>` : ''}
+    `;
+
+    const width = plotDiv.clientWidth || 800;
+    const height = Math.round(width*0.56);
+
+    // Build curves
+    const curveX = d3.range(domain.xmin, domain.xmax+1, 10);
+    const lowerCurve = curveX.map(xx => ({x:xx, y:m.fL(xx)}));
+    const upperCurve = curveX.map(xx => ({x:xx, y:m.fU(xx)}));
+
+    const marks = [];
+    if (el("showHeat").checked){
+      marks.push(Plot.raster(m.inside, {x:"x",y:"y",fill:"z",interpolate:"nearest"}));
+    }
+    marks.push(
+      Plot.line(lowerCurve, {x:"x",y:"y",stroke:"#0ea5e9",strokeWidth:2}),
+      Plot.line(upperCurve, {x:"x",y:"y",stroke:"#0ea5e9",strokeWidth:2}),
+      Plot.ruleX([m.xStar]), Plot.ruleY([m.yStar]),
+      Plot.dot([{x:m.xStar,y:m.yStar}], {x:"x",y:"y",r:7,fill:"red",title:`unconstrained F*=${m.FStar.toFixed(1)}`})
+    );
+    if (m.best){
+      marks.push(Plot.dot([m.best], {x:"x",y:"y",r:6,fill:"black",title:`constrained F=${m.best.z.toFixed(1)}`}));
+    }
+
+    const plot = Plot.plot({
+      width, height,
+      marginLeft:45, marginBottom:40,
+      x:{label:"X",domain:[domain.xmin,domain.xmax]},
+      y:{label:"Y",domain:[domain.ymin,domain.ymax]},
+      color:{type:"linear",scheme:"blues",label:"F(X,Y)"},
+      marks
+    });
+
+    plotDiv.replaceChildren(plot);
+  }
+
+  // input handlers with rAF throttle
+  let scheduled=false;
+  const schedule = () => { if(!scheduled){ scheduled=true; requestAnimationFrame(()=>{ scheduled=false; render(); }); } };
+  controls.forEach(elm => elm.addEventListener('input', schedule));
+  new ResizeObserver(schedule).observe(plotDiv);
+
+  render();
+})();
+</script>
+</body>
+</html>
